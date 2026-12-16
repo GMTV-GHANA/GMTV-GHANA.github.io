@@ -7,6 +7,7 @@
  * - 50赛地专场：使用 r50:config 等独立键名；抽奖总人数 100（100个名额）
  * 同时把"重置全部数据"用到的 localStorage.clear() 改成只清本场次的键，
  * 避免误删另一个场次和选号页的数据。
+ * 另外设置每天的固定奖项和抽取方式（见下方说明），重置后依然保留。
  */
 (function () {
     var round = new URLSearchParams(location.search).get('round') || '200';
@@ -31,18 +32,165 @@
     // 各专场的抽奖总人数（号码范围 1～N）；未列出的按抽奖程序默认 500
     var NUMBER_BY_ROUND = { '50': 500, '100': 500, '200': 500 };
     var number = NUMBER_BY_ROUND[round];
-    if (number) {
-        var saved = null;
-        try { saved = JSON.parse(getItem.call(localStorage, PREFIX + 'config')); } catch (e) {}
-        if (!saved) {
-            // 首次打开时写入默认配置，抽奖程序启动时会读取它
-            setItem.call(localStorage, PREFIX + 'config', JSON.stringify({ name: '幸运抽大奖', number: number, firstPrize: 1 }));
-        } else if (Number(saved.number) !== number) {
-            // 以前保存的是默认 500 人（100、200赛地专场原来是500个名额），改成当前名额数
-            saved.number = number;
-            setItem.call(localStorage, PREFIX + 'config', JSON.stringify(saved));
-        }
+
+    /*
+     * 每天的固定奖项（重置后依然保留）：
+     * - 特等奖每天 2 个，每次抽 1 人
+     * - 一等奖 5 个、二等奖 50 个、三等奖 100 个：每天都有
+     * 抽取方式：特等奖、一等奖一个一个抽；二等奖每次抽 2 个或 5 个；三等奖每次抽 5 个或 10 个
+     */
+    var HAS_SPECIAL = round === '50' || round === '100' || round === '200';
+    var order = ['name','number','thirdPrize','secondPrize','firstPrize','specialAward'];
+    function ordered(src) {
+        var out = {};
+        order.concat(Object.keys(src)).forEach(function(k) {
+            if (Object.prototype.hasOwnProperty.call(src,k)) out[k]=src[k];
+        });
+        return out;
     }
+    function rank(item) {
+        var i = order.indexOf(item.key);
+        return i < 0 ? order.length : i;
+    }
+    function sortedPrizes(items) {
+        return items.slice().sort(function(a,b){return rank(a)-rank(b);});
+    }
+    window.drawFields = function(items) {
+        return sortedPrizes(items.concat([{key:'firstPrize',name:'一等奖'}]));
+    };
+    function defaultConfig() {
+        var c = { name: '幸运抽大奖', number: number || 500 };
+        if (HAS_SPECIAL) c.specialAward = 2;
+        c.firstPrize = 5;
+        c.secondPrize = 50;
+        c.thirdPrize = 100;
+        return ordered(c);
+    }
+    function defaultNewLottery() {
+        var l = [];
+        if (HAS_SPECIAL) l.push({ key: 'specialAward', name: '特等奖' });
+        l.push({ key: 'secondPrize', name: '二等奖' });
+        l.push({ key: 'thirdPrize', name: '三等奖' });
+        return sortedPrizes(l);
+    }
+    function defaultResult() {
+        var r = {};
+        if (HAS_SPECIAL) r.specialAward = [];
+        r.firstPrize = [];
+        r.secondPrize = [];
+        r.thirdPrize = [];
+        return ordered(r);
+    }
+    function readJSON(k) { try { return JSON.parse(getItem.call(localStorage, PREFIX + k)); } catch (e) { return null; } }
+    function writeJSON(k, v) { setItem.call(localStorage, PREFIX + k, JSON.stringify(v)); }
+
+    // 写入默认奖项（重置时也调用），抽奖程序随后读取
+    function persistDefaults() {
+        writeJSON('config', defaultConfig());
+        writeJSON('newLottery', defaultNewLottery());
+        return true;
+    }
+
+    var MIGRATED = PREFIX + 'prizesV2';
+    var saved = readJSON('config');
+    if (!saved) {
+        // 首次打开：写入默认配置和奖项
+        persistDefaults();
+        writeJSON('result', defaultResult());
+        setItem.call(localStorage, MIGRATED, '1');
+    } else {
+        if (number && Number(saved.number) !== number) saved.number = number;
+        if (getItem.call(localStorage, MIGRATED) !== '1') {
+            // 以前保存过配置：按新的奖项设置更新（保留标题、人数和自己加的其它奖项）
+            var d = defaultConfig(), merged = { name: saved.name || d.name, number: saved.number || d.number };
+            Object.keys(d).forEach(function (k) { if (k !== 'name' && k !== 'number') merged[k] = d[k]; });
+            Object.keys(saved).forEach(function (k) {
+                if (!(k in merged) && k !== 'specialAward') merged[k] = saved[k];
+            });
+            saved = merged;
+
+            var lot = defaultNewLottery();
+            (readJSON('newLottery') || []).forEach(function (e) {
+                if (e && e.key !== 'specialAward' && !lot.some(function (x) { return x.key === e.key || x.name === e.name; })) lot.push(e);
+            });
+            writeJSON('newLottery', lot);
+
+            var res = defaultResult(), old = readJSON('result') || {};
+            Object.keys(old).forEach(function (k) { if (k in res || k in saved) res[k] = old[k] || []; });
+            writeJSON('result', res);
+            setItem.call(localStorage, MIGRATED, '1');
+        }
+        if (HAS_SPECIAL && getItem.call(localStorage, PREFIX + 'grandTwoV1') !== '1') {
+            saved.specialAward = 2;
+            var prizes = readJSON('newLottery') || defaultNewLottery();
+            if (!prizes.some(function (p) { return p.key === 'specialAward'; })) {
+                prizes.unshift({ key: 'specialAward', name: '特等奖' });
+            }
+            writeJSON('newLottery', prizes);
+            var winners = readJSON('result') || {};
+            if (!winners.specialAward) winners.specialAward = [];
+            writeJSON('result', winners);
+        }
+        writeJSON('config', ordered(saved));
+        writeJSON('newLottery',sortedPrizes(readJSON('newLottery') || defaultNewLottery()));
+        writeJSON('result',ordered(readJSON('result') || defaultResult()));
+    }
+
+    if (HAS_SPECIAL) setItem.call(localStorage, PREFIX + 'grandTwoV1', '1');
+
+    var busy = false;
+    window.drawBusy = function(){return busy;};
+    window.addEventListener('beforeunload',function(e){
+        if (busy) { e.preventDefault(); e.returnValue=''; }
+    });
+    window.drawStart = function(category, nums, result) {
+        if (busy || !nums.length || nums.some(function(n){return !Number.isInteger(n);})) return false;
+        try {
+            writeJSON('pendingDraw',{category:category,nums:nums,total:result[category].length});
+            writeJSON('result',result);
+        } catch (err) {
+            alert('无法保存抽奖结果，请检查浏览器存储空间。 / Unable to save draw. Check browser storage.');
+            return false;
+        }
+        busy=true;
+        return true;
+    };
+    window.drawShown = function(){
+        busy=false;
+        removeItem.call(localStorage,PREFIX+'pendingDraw');
+    };
+    window.restoreDraw = function(vm){
+        var p=readJSON('pendingDraw');
+        if (!p) return;
+        var arr=vm.result[p.category];
+        if (arr && arr.length===p.total && JSON.stringify(arr.slice(-p.nums.length))===JSON.stringify(p.nums)) {
+            vm.category=p.category;
+            vm.resArr=p.nums;
+            vm.showRes=true;
+            var unsubscribe=vm.$watch('showRes',function(visible){
+                if (!visible) {
+                    unsubscribe();
+                    if (!busy) window.drawShown();
+                }
+            });
+        } else window.drawShown();
+    };
+
+    // 抽取方式（每次抽几个）
+    var MODES_ALL = [{ label: '抽1人', value: 1 }, { label: '抽5人', value: 5 }, { label: '一次抽取完', value: 0 }, { label: '自定义', value: 99 }];
+    var MODES_BY_PRIZE = {
+        specialAward: [{ label: '抽1人', value: 1 }],
+        firstPrize: [{ label: '抽1人', value: 1 }],
+        secondPrize: [{ label: '抽2人', value: 2 }, { label: '抽5人', value: 5 }],
+        thirdPrize: [{ label: '抽5人', value: 5 }, { label: '抽10人', value: 10 }]
+    };
+    window.LUCKY_DRAW_MODES = function (category) { return MODES_BY_PRIZE[category] || MODES_ALL; };
+    window.LUCKY_DRAW_DEFAULTS = {
+        config: defaultConfig,
+        newLottery: defaultNewLottery,
+        result: defaultResult,
+        persist: persistDefaults
+    };
 
     window.LUCKY_DRAW_ROUND = round;
     window.LUCKY_DRAW_NUMBER = number || null;

@@ -176,6 +176,8 @@
         ['全员参与', 'Everyone'],
         ['一次抽取完', 'All at once'],
         ['自定义', 'Custom'],
+        ['抽10人', '10 winners'],
+        ['抽2人', '2 winners'],
         ['抽1人', '1 winner'],
         ['抽5人', '5 winners'],
         ['一等奖', 'First Prize'],
@@ -298,7 +300,7 @@
     }
     function setLang(l) {
         if (l !== 'en' && l !== 'zh') return;
-        if (l === LANG) return;
+        if (l === LANG || window.drawBusy()) return;
         if (LANG === 'en' && l === 'zh') { location.reload(); return; } // 英文切回中文：重新加载恢复原文
         LANG = l;
         applyCustomUIText();
@@ -407,6 +409,7 @@
         back.type = 'button';
         back.textContent = ui_('back');
         back.addEventListener('click', function () {
+            if (window.drawBusy()) return;
             setShown(false);   // 离开抽奖页时暂停音乐和3D球，避免隐藏后还在后台运行
             window.parent.postMessage({ type: 'lucky-draw:back' }, '*');
         });
